@@ -99,6 +99,7 @@ const ReportPage: React.FC = () => {
   const [session, setSession] = useState<SessionInfo | null>(null);
 
   const [reportDays, setReportDays] = useState<string[]>([]);
+  const [realtime, setRealtime] = useState(false);
   const [loadingDays, setLoadingDays] = useState(false);
   const [downloadingDate, setDownloadingDate] = useState<string | null>(null);
 
@@ -129,13 +130,16 @@ const ReportPage: React.FC = () => {
       setLoadingDays(true);
       setError(null);
 
-      const response = await fetch(reportEndpoint('/report/days'), {
-        method: 'GET',
-        credentials: 'include',
-        headers: {
-          Accept: 'application/json',
-        },
-      });
+      const response = await fetch(
+        reportEndpoint(`/report/days${realtime ? '?realtime=1' : ''}`),
+        {
+          method: 'GET',
+          credentials: 'include',
+          headers: {
+            Accept: 'application/json',
+          },
+        }
+      );
 
       if (response.status === 401) {
         handleUnauthorized();
@@ -203,7 +207,7 @@ const ReportPage: React.FC = () => {
     if (authStatus === 'authenticated') {
       loadReportDays();
     }
-  }, [authStatus]);
+  }, [authStatus, realtime]);
 
   const login = () => {
     window.location.assign(authEndpoint('/auth/login'));
@@ -215,7 +219,7 @@ const ReportPage: React.FC = () => {
       setError(null);
 
       const response = await fetch(
-        reportEndpoint(`/report?date=${encodeURIComponent(date)}`),
+        reportEndpoint(`/report?date=${encodeURIComponent(date)}${realtime ? '&realtime=1' : ''}`),
         {
           method: 'GET',
           credentials: 'include',
@@ -339,6 +343,23 @@ const ReportPage: React.FC = () => {
             Signed in as {displayName}
           </p>
         )}
+
+        <div className="flex items-center justify-between mb-6 p-3 border rounded-lg bg-gray-50">
+          <div>
+            <div className="font-medium text-gray-800">Realtime</div>
+            <div className="text-xs text-gray-500">Use the CDC MaterializedView in ClickHouse (refreshes every 15 seconds)</div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-label="Realtime reports"
+            aria-checked={realtime}
+            onClick={() => setRealtime((value) => !value)}
+            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${realtime ? 'bg-green-600' : 'bg-gray-300'}`}
+          >
+            <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${realtime ? 'translate-x-6' : 'translate-x-1'}`} />
+          </button>
+        </div>
 
         <h2 className="text-lg font-semibold mb-3">
           Available reports (last 7 days)

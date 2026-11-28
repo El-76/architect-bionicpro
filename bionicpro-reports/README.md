@@ -4,7 +4,7 @@ Go/Gin API for daily patient telemetry reports. CSV files are stored in a privat
 
 ## Request flow
 
-1. `GET /report?date=YYYY-MM-DD` validates and rotates the `session_id` through `bionicpro-auth`.
+1. `GET /report?date=YYYY-MM-DD` validates and rotates the `session_id` through `bionicpro-auth`. Add `&realtime=1` to query the CDC refreshable MaterializedView instead of the batch mart.
 2. The API verifies the Keycloak access token signature, issuer, expiry, optional audience and the `prosthetic_user` role.
 3. The authenticated username from the trusted auth response is used to query `patient_identity_id` in ClickHouse. The client cannot provide a patient identity or object key.
 4. The API reads the S3 manifest for this patient and date. If it is younger than `REPORT_CACHE_TTL` and the referenced CSV object exists, the existing report is reused.
@@ -33,7 +33,10 @@ Patient identity is SHA-256 hashed before it is used in an object key, so userna
 ```text
 reports/
   {sha256(patient_identity)}/
-    {yyyy}/{mm}/{dd}/
+    batch/{yyyy}/{mm}/{dd}/
+      latest.json
+      {sha256(csv-content)}.csv
+    realtime/{yyyy}/{mm}/{dd}/
       latest.json
       {sha256(csv-content)}.csv
 ```
@@ -62,7 +65,8 @@ The Compose deployment uses `bionicpro-reports/.env`.
 | `CDN_BASE_URL` | `http://192.168.56.106:8083` | URL reachable by the browser, not a Docker-only hostname |
 | `CDN_SIGNING_SECRET` | — | HMAC key for signed CDN URLs; at least 32 bytes |
 | `CDN_URL_TTL` | `24h` | Signed link lifetime |
-| `REPORT_CACHE_TTL` | `24h` | How long the S3 manifest is considered fresh |
+| `REPORT_CACHE_TTL` | `24h` | How long the batch S3 manifest is considered fresh |
+| `REALTIME_REPORT_CACHE_TTL` | `15s` | How long the realtime S3 manifest is considered fresh |
 
 Do not use the example MinIO credentials in a real deployment. Use dedicated least-privilege S3 credentials and keep the bucket private. The supplied Compose configuration is for local development.
 
@@ -86,8 +90,9 @@ docker compose logs -f bionicpro-reports reports-cdn minio
 ## API endpoints
 
 - `GET /health` — liveness check.
-- `GET /report/days` — authenticated list of dates with source data.
-- `GET /report?date=YYYY-MM-DD` — authenticated JSON response with a signed CDN URL; generates the report if the S3 manifest is missing or expired.
+- `GET /report/days` — authenticated list of dates from the batch mart; `?realtime=1` reads dates from the CDC mart.
+- `GET /report?date=YYYY-MM-DD` — authenticated JSON response with a signed CDN URL from the batch mart; generates the report if the S3 manifest is missing or expired.
+- `GET /report?date=YYYY-MM-DD&realtime=1` — same response contract, but reads `olap.mart_patient_telemetry_realtime`.
 - `GET /reports/{object-key}?expires=...&signature=...` — S3-backed origin endpoint. Intended to be accessed through Nginx; signature is also validated by the handler itself.
 - `GET /internal/cdn-auth` — Nginx `auth_request` endpoint; validates a signed URL. It should not be exposed publicly by a separate ingress.
 

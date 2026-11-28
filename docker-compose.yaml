@@ -103,11 +103,26 @@ services:
     volumes:
       - oracle-data:/opt/oracle/oradata
       - ./crm-db/:/container-entrypoint-initdb.d:ro
+      - ./scripts/oracle-cdc-healthcheck.sh:/usr/local/bin/oracle-cdc-healthcheck.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "/usr/local/bin/oracle-cdc-healthcheck.sh"]
+      interval: 10s
+      timeout: 10s
+      retries: 60
+      start_period: 120s
     restart: unless-stopped
 
   data-postgres:
     image: postgres:16
     container_name: data-postgres
+    command:
+      - postgres
+      - -c
+      - wal_level=logical
+      - -c
+      - max_wal_senders=10
+      - -c
+      - max_replication_slots=10
     ports:
       - "127.0.0.1:5431:5432"
     environment:
@@ -118,11 +133,103 @@ services:
       - postgres-data:/var/lib/postgresql/data
       - ./data-db:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U data_user -d data_db"]
+      test: ["CMD-SHELL", "pg_isready -U data_user -d data_db && psql -U data_user -d data_db -tAc \"SELECT (to_regclass('public.sensor_measurements') IS NOT NULL AND EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'dbz_publication') AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'debezium' AND rolreplication))::int\" | grep -q 1"]
       interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
+
+  # Single-node Kafka in KRaft mode for the local CDC exercise.
+  kafka:
+    image: apache/kafka:4.3.1
+    container_name: bionicpro-kafka
+    ports:
+      - "9092:29092"
+    environment:
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:9092,EXTERNAL://:29092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_LOG_RETENTION_MS: "-1"
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      interval: 10s
       timeout: 5s
       retries: 20
     restart: unless-stopped
+
+  debezium-connect:
+    build:
+      context: ./debezium
+      dockerfile: Dockerfile
+    image: bionicpro-debezium-connect:local
+    container_name: bionicpro-debezium-connect
+    ports:
+      - "8084:8083"
+    environment:
+      BOOTSTRAP_SERVERS: kafka:9092
+      GROUP_ID: "1"
+      CONFIG_STORAGE_TOPIC: connect_configs
+      OFFSET_STORAGE_TOPIC: connect_offsets
+      STATUS_STORAGE_TOPIC: connect_statuses
+      CONFIG_STORAGE_REPLICATION_FACTOR: "1"
+      OFFSET_STORAGE_REPLICATION_FACTOR: "1"
+      STATUS_STORAGE_REPLICATION_FACTOR: "1"
+      KEY_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      VALUE_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      KEY_CONVERTER_SCHEMAS_ENABLE: "false"
+      VALUE_CONVERTER_SCHEMAS_ENABLE: "false"
+      REST_ADVERTISED_HOST_NAME: debezium-connect
+      REST_PORT: "8083"
+    depends_on:
+      kafka:
+        condition: service_healthy
+      crm-oracle:
+        condition: service_healthy
+      data-postgres:
+        condition: service_healthy
+      olap-clickhouse:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/8083' >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
+
+  debezium-register:
+    image: curlimages/curl:8.12.1
+    container_name: bionicpro-debezium-register
+    depends_on:
+      debezium-connect:
+        condition: service_healthy
+    volumes:
+      - ./debezium/connectors:/connectors:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        set -e;
+        until curl -fsS http://debezium-connect:8083/connectors >/dev/null; do sleep 2; done;
+        echo 'Registering Debezium connectors';
+        curl -fsS -X PUT -H 'Content-Type: application/json' --data-binary @/connectors/oracle-crm.json http://debezium-connect:8083/connectors/oracle-crm-connector/config;
+        curl -fsS -X PUT -H 'Content-Type: application/json' --data-binary @/connectors/postgres-telemetry.json http://debezium-connect:8083/connectors/postgres-telemetry-connector/config;
+        echo 'Debezium connectors registered';
+    restart: "no"
 
   olap-clickhouse:
     image: clickhouse/clickhouse-server:25.8-alpine
@@ -138,11 +245,17 @@ services:
     volumes:
       - clickhouse_data:/var/lib/clickhouse
       - ./clickhouse/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - ./clickhouse/cdc.sql:/docker-entrypoint-initdb.d/zz-cdc.sql:ro
+      - ./clickhouse/kafka.xml:/etc/clickhouse-server/config.d/kafka.xml:ro
     healthcheck:
       test: ["CMD-SHELL", "clickhouse-client --user olap --password olap_dev --query 'SELECT 1' >/dev/null 2>&1"]
       interval: 5s
       timeout: 5s
       retries: 20
+    depends_on:
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
 
   airflow:
     build:
@@ -234,3 +347,4 @@ volumes:
   bionicpro_auth_data:
   minio_storage: {}
   reports_cdn_cache: {}
+  kafka_data: {}

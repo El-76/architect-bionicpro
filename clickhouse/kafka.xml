@@ -1,0 +1,6 @@
+<clickhouse>
+    <kafka>
+        <!-- If a Kafka consumer group has no saved offset, replay the topic from its beginning. -->
+        <auto_offset_reset>smallest</auto_offset_reset>
+    </kafka>
+</clickhouse>

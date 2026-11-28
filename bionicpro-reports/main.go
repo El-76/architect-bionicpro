@@ -36,21 +36,22 @@ const frontendOrigin = "http://192.168.56.106:3000"
 var httpClient = &http.Client{Timeout: 15 * time.Second}
 
 type Config struct {
-	Port             string
-	DatabaseURL      string
-	AuthURL          string
-	InternalSecret   string
-	OIDCIssuer       string
-	OIDCAudience     string
-	S3Endpoint       string
-	S3Region         string
-	S3AccessKey      string
-	S3SecretKey      string
-	S3Bucket         string
-	CDNBaseURL       string
-	CDNSigningSecret string
-	CDNURLTTL        time.Duration
-	ReportCacheTTL   time.Duration
+	Port                   string
+	DatabaseURL            string
+	AuthURL                string
+	InternalSecret         string
+	OIDCIssuer             string
+	OIDCAudience           string
+	S3Endpoint             string
+	S3Region               string
+	S3AccessKey            string
+	S3SecretKey            string
+	S3Bucket               string
+	CDNBaseURL             string
+	CDNSigningSecret       string
+	CDNURLTTL              time.Duration
+	ReportCacheTTL         time.Duration
+	RealtimeReportCacheTTL time.Duration
 }
 
 type authSession struct {
@@ -128,21 +129,22 @@ type s3Store struct {
 
 func main() {
 	cfg := Config{
-		Port:             env("PORT", "8082"),
-		DatabaseURL:      strings.TrimSpace(os.Getenv("OLAP_CLICKHOUSE_URL")),
-		AuthURL:          strings.TrimRight(env("AUTH_INTERNAL_URL", "http://bionicpro-auth:8081"), "/"),
-		InternalSecret:   os.Getenv("AUTH_INTERNAL_SECRET"),
-		OIDCIssuer:       strings.TrimRight(env("OIDC_ISSUER", "http://192.168.56.106:8080/realms/reports-realm"), "/"),
-		OIDCAudience:     strings.TrimSpace(os.Getenv("OIDC_AUDIENCE")),
-		S3Endpoint:       env("S3_ENDPOINT", "http://minio:9000"),
-		S3Region:         env("S3_REGION", "us-east-1"),
-		S3AccessKey:      env("S3_ACCESS_KEY", "minio_user"),
-		S3SecretKey:      os.Getenv("S3_SECRET_KEY"),
-		S3Bucket:         env("S3_BUCKET", "reports"),
-		CDNBaseURL:       strings.TrimRight(env("CDN_BASE_URL", "http://localhost:8083"), "/"),
-		CDNSigningSecret: os.Getenv("CDN_SIGNING_SECRET"),
-		CDNURLTTL:        durationEnv("CDN_URL_TTL", 24*time.Hour),
-		ReportCacheTTL:   durationEnv("REPORT_CACHE_TTL", 24*time.Hour),
+		Port:                   env("PORT", "8082"),
+		DatabaseURL:            strings.TrimSpace(os.Getenv("OLAP_CLICKHOUSE_URL")),
+		AuthURL:                strings.TrimRight(env("AUTH_INTERNAL_URL", "http://bionicpro-auth:8081"), "/"),
+		InternalSecret:         os.Getenv("AUTH_INTERNAL_SECRET"),
+		OIDCIssuer:             strings.TrimRight(env("OIDC_ISSUER", "http://192.168.56.106:8080/realms/reports-realm"), "/"),
+		OIDCAudience:           strings.TrimSpace(os.Getenv("OIDC_AUDIENCE")),
+		S3Endpoint:             env("S3_ENDPOINT", "http://minio:9000"),
+		S3Region:               env("S3_REGION", "us-east-1"),
+		S3AccessKey:            env("S3_ACCESS_KEY", "minio_user"),
+		S3SecretKey:            os.Getenv("S3_SECRET_KEY"),
+		S3Bucket:               env("S3_BUCKET", "reports"),
+		CDNBaseURL:             strings.TrimRight(env("CDN_BASE_URL", "http://localhost:8083"), "/"),
+		CDNSigningSecret:       os.Getenv("CDN_SIGNING_SECRET"),
+		CDNURLTTL:              durationEnv("CDN_URL_TTL", 24*time.Hour),
+		ReportCacheTTL:         durationEnv("REPORT_CACHE_TTL", 24*time.Hour),
+		RealtimeReportCacheTTL: durationEnv("REALTIME_REPORT_CACHE_TTL", 15*time.Second),
 	}
 	if cfg.DatabaseURL == "" {
 		log.Fatal("OLAP_CLICKHOUSE_URL must be set")
@@ -218,9 +220,26 @@ func openDB(dsn string) (*sql.DB, error) {
 	return db, nil
 }
 
+func realtimeQueryParam(c *gin.Context) (bool, bool) {
+	value := strings.TrimSpace(c.Query("realtime"))
+	switch value {
+	case "", "0":
+		return false, true
+	case "1":
+		return true, true
+	default:
+		return false, false
+	}
+}
+
 func handleReport(c *gin.Context, cfg Config, db *sql.DB, store *s3Store) {
 	session, ok := authorizeRequest(c, cfg)
 	if !ok {
+		return
+	}
+	realtime, validRealtime := realtimeQueryParam(c)
+	if !validRealtime {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_realtime", "message": "realtime must be 0 or 1"})
 		return
 	}
 	dateValue := strings.TrimSpace(c.Query("date"))
@@ -238,7 +257,7 @@ func handleReport(c *gin.Context, cfg Config, db *sql.DB, store *s3Store) {
 		return
 	}
 
-	manifest, cached, err := getOrCreateReport(c.Request.Context(), cfg, db, store, session.Username, reportDate)
+	manifest, cached, err := getOrCreateReport(c.Request.Context(), cfg, db, store, session.Username, reportDate, realtime)
 	if err != nil {
 		log.Printf("get or create report for %s: %v", dateValue, err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "report_generation_failed"})
@@ -256,14 +275,20 @@ func handleReport(c *gin.Context, cfg Config, db *sql.DB, store *s3Store) {
 	})
 }
 
-func getOrCreateReport(ctx context.Context, cfg Config, db *sql.DB, store *s3Store, username string, reportDate time.Time) (reportManifest, bool, error) {
+func getOrCreateReport(ctx context.Context, cfg Config, db *sql.DB, store *s3Store, username string, reportDate time.Time, realtime bool) (reportManifest, bool, error) {
 	identityHash := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(username))))
-	base := fmt.Sprintf("reports/%x/%04d/%02d/%02d", identityHash[:], reportDate.Year(), int(reportDate.Month()), reportDate.Day())
+	mode := "batch"
+	cacheTTL := cfg.ReportCacheTTL
+	if realtime {
+		mode = "realtime"
+		cacheTTL = cfg.RealtimeReportCacheTTL
+	}
+	base := fmt.Sprintf("reports/%x/%s/%04d/%02d/%02d", identityHash[:], mode, reportDate.Year(), int(reportDate.Month()), reportDate.Day())
 	manifestKey := base + "/latest.json"
 
 	if raw, err := store.getObject(ctx, manifestKey); err == nil {
 		var manifest reportManifest
-		if json.Unmarshal(raw, &manifest) == nil && manifest.ObjectKey != "" && time.Since(manifest.GeneratedAt) < cfg.ReportCacheTTL {
+		if json.Unmarshal(raw, &manifest) == nil && manifest.ObjectKey != "" && time.Since(manifest.GeneratedAt) < cacheTTL {
 			if _, headErr := store.headObject(ctx, manifest.ObjectKey); headErr == nil {
 				return manifest, true, nil
 			} else if !isS3NotFound(headErr) {
@@ -274,7 +299,7 @@ func getOrCreateReport(ctx context.Context, cfg Config, db *sql.DB, store *s3Sto
 		return reportManifest{}, false, fmt.Errorf("read report manifest: %w", err)
 	}
 
-	csvData, err := generateReportCSV(ctx, db, username, reportDate)
+	csvData, err := generateReportCSV(ctx, db, username, reportDate, realtime)
 	if err != nil {
 		return reportManifest{}, false, err
 	}
@@ -296,16 +321,21 @@ func getOrCreateReport(ctx context.Context, cfg Config, db *sql.DB, store *s3Sto
 	return manifest, false, nil
 }
 
-func generateReportCSV(ctx context.Context, db *sql.DB, username string, reportDate time.Time) ([]byte, error) {
+func generateReportCSV(ctx context.Context, db *sql.DB, username string, reportDate time.Time, realtime bool) ([]byte, error) {
 	dateValue := reportDate.Format("2006-01-02")
-	rows, err := db.QueryContext(ctx, `
+	martTable := "olap.mart_patient_telemetry_daily"
+	if realtime {
+		martTable = "olap.mart_patient_telemetry_realtime"
+	}
+	query := fmt.Sprintf(`
  SELECT patient_id, patient_identity_id, first_name, last_name,
         prosthesis_id, prosthesis_model, serial_number,
         date_id, measurement_date, sensor_id, sensor_type, unit,
         measurement_count, avg_value, min_value, max_value
- FROM olap.mart_patient_telemetry_daily
+ FROM %s
  WHERE patient_identity_id = ? AND measurement_date = toDate(?)
- ORDER BY measurement_date, prosthesis_id, sensor_id`, username, dateValue)
+ ORDER BY measurement_date, prosthesis_id, sensor_id`, martTable)
+	rows, err := db.QueryContext(ctx, query, username, dateValue)
 	if err != nil {
 		return nil, fmt.Errorf("query OLAP: %w", err)
 	}
@@ -342,11 +372,21 @@ func handleReportDays(c *gin.Context, cfg Config, db *sql.DB) {
 	if !ok {
 		return
 	}
-	rows, err := db.QueryContext(c.Request.Context(), `
+	realtime, validRealtime := realtimeQueryParam(c)
+	if !validRealtime {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_realtime", "message": "realtime must be 0 or 1"})
+		return
+	}
+	martTable := "olap.mart_patient_telemetry_daily"
+	if realtime {
+		martTable = "olap.mart_patient_telemetry_realtime"
+	}
+	query := fmt.Sprintf(`
  SELECT DISTINCT measurement_date
- FROM olap.mart_patient_telemetry_daily
+ FROM %s
  WHERE patient_identity_id = ?
- ORDER BY measurement_date DESC`, session.Username)
+ ORDER BY measurement_date DESC`, martTable)
+	rows, err := db.QueryContext(c.Request.Context(), query, session.Username)
 	if err != nil {
 		log.Printf("query available report dates: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "report_days_query_failed"})

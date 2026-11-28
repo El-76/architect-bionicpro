@@ -1,0 +1,22 @@
+{
+  "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+  "tasks.max": "1",
+  "topic.prefix": "telemetry",
+  "database.hostname": "data-postgres",
+  "database.port": "5432",
+  "database.user": "debezium",
+  "database.password": "debezium_password",
+  "database.dbname": "data_db",
+  "plugin.name": "pgoutput",
+  "slot.name": "debezium_data_slot",
+  "publication.name": "dbz_publication",
+  "publication.autocreate.mode": "disabled",
+  "schema.include.list": "public",
+  "table.include.list": "public.sensor_measurements",
+  "snapshot.mode": "initial",
+  "heartbeat.interval.ms": "30000",
+  "tombstones.on.delete": "false",
+  "decimal.handling.mode": "double",
+  "include.schema.changes": "false",
+  "errors.max.retries": "-1"
+}

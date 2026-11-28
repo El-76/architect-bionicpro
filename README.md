@@ -4,19 +4,19 @@
 
 - `bionicpro-auth` owns the browser session and is the only service that talks to Keycloak.
 - The frontend starts login through `bionicpro-auth` and keeps only the HTTP-only `session_id` cookie.
-- The frontend calls `reports-api` directly (`http://192.168.56.106:8000` in the supplied local configuration).
-- For every protected request, `reports-api` calls the private `bionicpro-auth` endpoint `POST /internal/session/validate-and-rotate`, forwarding the browser's `session_id` cookie and the service-to-service secret.
-- `bionicpro-auth` validates the session, refreshes the access token when it expires soon, rotates the session ID, and returns the access token in the private response. It also returns a `Set-Cookie` header containing the rotated session cookie.
-- `reports-api` must copy that `Set-Cookie` header to its response to the browser and use the returned access token only server-side. It must never return the access token or session ID in its JSON response.
+- `bionicpro-reports` validates and rotates the session through the private auth endpoint, checks the Keycloak access token and `prosthetic_user` role, and queries ClickHouse.
+- Generated CSV files are stored in the private MinIO/S3 bucket. `reports-cdn` is an Nginx reverse proxy with disk caching and signed-URL validation.
+- Airflow remains the existing batch ETL path: it reads CRM data from Oracle XE and sensor telemetry from PostgreSQL, then populates the batch ClickHouse mart.
+- The CDC path is additional, not a replacement: Debezium captures Oracle CRM and PostgreSQL telemetry changes, Kafka transports the events, ClickHouse KafkaEngine consumes them, and a refreshable MaterializedView builds the realtime reporting mart.
 
-There is intentionally no reverse proxy in `bionicpro-auth` and no `REPORT_API_URL` setting. The `reports-api` source code is not part of this archive, so its middleware must be wired using the contract below.
+The CDC setup and the one-time preparation steps for existing database volumes are documented in [CDC.md](CDC.md).
 
 ## Configuration
 
 1. Copy `bionicpro-auth/.env.example` to `bionicpro-auth/.env`.
 2. Set `OIDC_CLIENT_SECRET` to the current secret of the `bionicpro-auth` client in Keycloak (Clients → bionicpro-auth → Credentials).
 3. Set `TOKEN_ENCRYPTION_KEY` to a long random secret. The application derives a 256-bit AES key from this value and uses AES-GCM to encrypt refresh tokens before storing them in RAM.
-4. Set `AUTH_INTERNAL_SECRET` to a different long random secret. Configure the exact same value in `reports-api` as its `AUTH_INTERNAL_SECRET`.
+4. Set `AUTH_INTERNAL_SECRET` to a different long random secret. Configure the exact same value in `bionicpro-reports` as its `AUTH_INTERNAL_SECRET`.
 5. Do not commit `.env` or share either secret.
 
 Both secrets must be at least 32 bytes. For example, generate independent values with:
@@ -32,7 +32,6 @@ Then start the services included in this repository:
 docker compose up --build
 ```
 
-`reports-api` is external to this repository and must be started separately. It must be reachable by the browser at the URL configured in `frontend/.env`.
 
 
 ## OLAP storage (ClickHouse)
@@ -45,11 +44,11 @@ The OLAP database is ClickHouse (`olap-clickhouse`), not PostgreSQL. The Airflow
 - User/password for this local development compose: `olap` / `olap_dev`
 - Inside Docker, use host `olap-clickhouse` and HTTP port `8123`.
 
-The ClickHouse data is persisted in the `clickhouse_data` Docker volume. The schema is initialized from `clickhouse/init.sql` on the first initialization of an empty data volume. The previous PostgreSQL `olap_data` volume is not migrated automatically; it is left untouched. The DAG can repopulate ClickHouse from the Oracle and telemetry PostgreSQL source databases when it runs. The Airflow image installs `clickhouse-connect` and connects using `CLICKHOUSE_*` environment variables.
+The ClickHouse data is persisted in the `clickhouse_data` Docker volume. The base schema is initialized from `clickhouse/init.sql`; the CDC tables and views are initialized from `clickhouse/cdc.sql` on the first initialization of an empty data volume. The previous PostgreSQL `olap_data` volume is not migrated automatically; it is left untouched. The existing Airflow DAG continues to repopulate the batch mart from Oracle and telemetry PostgreSQL. The Airflow image installs `clickhouse-connect` and connects using `CLICKHOUSE_*` environment variables.
 
-ClickHouse does not provide PostgreSQL-style foreign keys, unique constraints, or multi-table transactions. The fact table is append-only and uses `measurement_id` as the incremental watermark; dimensions use `ReplacingMergeTree`; the daily reporting mart is rebuilt by the DAG. The reporting API source is not included in this archive, so if it currently connects to PostgreSQL for OLAP reads, its driver and connection configuration must also be changed to ClickHouse.
+ClickHouse does not provide PostgreSQL-style foreign keys, unique constraints, or multi-table transactions. The fact table is append-only and uses `measurement_id` as the incremental watermark; dimensions use `ReplacingMergeTree`; the daily reporting mart is rebuilt by the DAG. `bionicpro-reports` reads the batch mart by default and switches to `olap.mart_patient_telemetry_realtime` when `realtime=1` is supplied.
 
-## reports-api integration contract
+## bionicpro-reports integration contract
 
 For every protected endpoint, before executing its business logic:
 
@@ -60,7 +59,7 @@ For every protected endpoint, before executing its business logic:
 5. If `bionicpro-auth` responds with `401`, return `401` to the browser and forward any `Set-Cookie` header (it clears the expired cookie). If it responds with `403`, the internal secret is misconfigured; do not treat that as an anonymous user. For upstream `5xx`, return an appropriate `5xx`.
 6. On `200`, parse JSON fields `user_id`, `username`, `access_token`, and `access_token_expires_at`.
 7. Copy the `Set-Cookie` response header from `bionicpro-auth` to the response sent to the browser. This is how the browser receives the rotated session ID. Do not expose the raw session ID in JSON.
-8. Use `access_token` only inside `reports-api` (for example, pass it to the existing authorization/business layer or downstream service). Never send it to the browser.
+8. Use `access_token` only inside `bionicpro-reports` (for example, pass it to the existing authorization/business layer or downstream service). Never send it to the browser.
 
 Example internal request:
 
@@ -88,7 +87,7 @@ Content-Type: application/json
 
 The internal endpoint is protected by `X-Internal-Auth` and must only be reachable by trusted backend services. In a deployment with a Docker network, use the service DNS name `bionicpro-auth:8081` and keep the port off the public network if possible. The current compose file publishes port 8081 for the local frontend login flow.
 
-Because frontend and reports-api use different ports on the same host, the browser sends the host-scoped cookie to both when `credentials: 'include'` is used. `reports-api` must enable credentialed CORS for exactly `http://192.168.56.106:3000` (not `*`) and expose `Content-Disposition` if the frontend reads it.
+Because frontend and bionicpro-reports use different ports on the same host, the browser sends the host-scoped cookie to both when `credentials: 'include'` is used. `bionicpro-reports` must enable credentialed CORS for exactly `http://192.168.56.106:3000` (not `*`) and expose `Content-Disposition` if the frontend reads it.
 
 ## Session and token behavior
 
@@ -97,7 +96,7 @@ Because frontend and reports-api use different ports on the same host, the brows
 - Session absolute lifetime: 8 hours.
 - Refresh tokens are rotated by Keycloak (`Revoke Refresh Token` enabled, maximum reuse 0).
 - Refresh tokens are AES-256-GCM encrypted in memory; access tokens are kept in memory.
-- A protected request through `reports-api` rotates the session ID. The old ID is removed from the active session map. A short 5-second alias lets already-in-flight parallel requests using the old cookie receive the same new cookie rather than spuriously failing; after that grace period the old ID is rejected.
+- A protected request through `bionicpro-reports` rotates the session ID. The old ID is removed from the active session map. A short 5-second alias lets already-in-flight parallel requests using the old cookie receive the same new cookie rather than spuriously failing; after that grace period the old ID is rejected.
 - `/auth/session` only checks the session for the frontend page and does not rotate it.
 - Sessions and token material are in RAM and are lost on `bionicpro-auth` restart.
 
