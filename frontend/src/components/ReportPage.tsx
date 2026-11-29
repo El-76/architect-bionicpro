@@ -110,7 +110,7 @@ const ReportPage: React.FC = () => {
     setAuthStatus('unauthenticated');
     setSession(null);
     setReportDays([]);
-    setError('Сессия истекла. Войдите снова.');
+    setError('Session expired. Please sign in again.');
 
     sessionCheckPromise = null;
   };
