@@ -341,9 +341,6 @@ func handleAuthCallback(c *gin.Context) {
 	}
 	username, _ := claims["preferred_username"].(string)
 
-	// This access token was just received directly from our Keycloak token
-	// endpoint. Decode its payload to select the identity-provider flow; do not
-	// treat the decoded claim as an independent authentication decision.
 	accessClaims, err := decodeJWTClaims(tokens.AccessToken)
 	if err != nil {
 		log.Printf("Could not decode Keycloak access token claims: %v", err)
