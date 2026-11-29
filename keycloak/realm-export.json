@@ -2310,7 +2310,7 @@
         },
         {
           "authenticatorFlow": true,
-          "requirement": "CONDITIONAL",
+          "requirement": "DISABLED",
           "priority": 20,
           "autheticatorFlow": true,
           "flowAlias": "First broker login - Conditional 2FA",
@@ -2514,12 +2514,12 @@
           "userSetupAllowed": false
         },
         {
-          "authenticatorFlow": true,
+          "authenticator": "auth-otp-form",
+          "authenticatorFlow": false,
           "requirement": "REQUIRED",
           "priority": 20,
-          "autheticatorFlow": true,
-          "flowAlias": "Browser - Conditional 2FA",
-          "userSetupAllowed": false
+          "autheticatorFlow": false,
+          "userSetupAllowed": true
         }
       ]
     },
@@ -2681,7 +2681,7 @@
       "name": "Configure OTP",
       "providerId": "CONFIGURE_TOTP",
       "enabled": true,
-      "defaultAction": true,
+      "defaultAction": false,
       "priority": 10,
       "config": {}
     },
