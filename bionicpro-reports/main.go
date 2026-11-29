@@ -852,6 +852,3 @@ func durationEnv(key string, fallback time.Duration) time.Duration {
 	}
 	return d
 }
-
-// Keep crypto/rand linked in builds where deployments replace the local signing
-// secret with a generated one; this helper is also useful for local secret setup.
