@@ -1,5 +1,4 @@
--- CDC path: Debezium -> Kafka -> KafkaEngine -> CDC state tables.
--- The existing Airflow ETL and mart_patient_telemetry_daily remain untouched.
+-- CDC inputs and state tables required to refresh the realtime reporting mart.
 
 CREATE TABLE IF NOT EXISTS olap.kafka_crm_patients
 (
@@ -9,7 +8,7 @@ ENGINE = Kafka
 SETTINGS
     kafka_broker_list = 'kafka:9092',
     kafka_topic_list = 'crm.CRM.PATIENTS',
-    kafka_group_name = 'clickhouse-crm-patients',
+    kafka_group_name = 'clickhouse-mart-patients-v1',
     kafka_format = 'JSONAsString',
     kafka_num_consumers = 1;
 
@@ -21,7 +20,7 @@ ENGINE = Kafka
 SETTINGS
     kafka_broker_list = 'kafka:9092',
     kafka_topic_list = 'crm.CRM.PROSTHESES',
-    kafka_group_name = 'clickhouse-crm-prostheses',
+    kafka_group_name = 'clickhouse-mart-prostheses-v1',
     kafka_format = 'JSONAsString',
     kafka_num_consumers = 1;
 
@@ -33,7 +32,7 @@ ENGINE = Kafka
 SETTINGS
     kafka_broker_list = 'kafka:9092',
     kafka_topic_list = 'telemetry.public.sensor_measurements',
-    kafka_group_name = 'clickhouse-telemetry-measurements',
+    kafka_group_name = 'clickhouse-mart-measurements-v1',
     kafka_format = 'JSONAsString',
     kafka_num_consumers = 1;
 
@@ -134,33 +133,11 @@ SELECT
 FROM olap.kafka_telemetry_measurements
 WHERE row_data != '' AND row_data != 'null';
 
--- Refreshable MV recalculates the joined aggregate from the latest CDC state.
--- This is intentional: changes to CRM dimensions must also update already-existing telemetry aggregates.
-CREATE TABLE IF NOT EXISTS olap.mart_patient_telemetry_realtime
-(
-    patient_id UInt64,
-    patient_identity_id String,
-    first_name String,
-    last_name String,
-    prosthesis_id UInt64,
-    prosthesis_model String,
-    serial_number String,
-    date_id UInt32,
-    measurement_date Date,
-    sensor_id UInt8,
-    sensor_type LowCardinality(String),
-    unit LowCardinality(String),
-    measurement_count UInt64,
-    avg_value Float64,
-    min_value Float64,
-    max_value Float64
-)
-ENGINE = MergeTree
-ORDER BY (patient_id, measurement_date, prosthesis_id, sensor_id);
-
-CREATE MATERIALIZED VIEW IF NOT EXISTS olap.mv_patient_telemetry_realtime
+-- Refreshable view keeps CRM updates reflected in already-aggregated telemetry.
+CREATE MATERIALIZED VIEW IF NOT EXISTS olap.mart_patient_telemetry_realtime
 REFRESH EVERY 15 SECOND
-TO olap.mart_patient_telemetry_realtime
+ENGINE = MergeTree
+ORDER BY (patient_id, measurement_date, prosthesis_id, sensor_id)
 AS
 SELECT
     p.patient_id AS patient_id,

@@ -1,3 +1,4 @@
+from collections import defaultdict
 from datetime import date, datetime, timedelta
 import logging
 import os
@@ -37,10 +38,8 @@ def _date_key(value: datetime) -> tuple[int, date]:
     return int(day.strftime("%Y%m%d")), day
 
 
-def load_dimensions_and_facts() -> None:
-    """Incrementally load Oracle/PostgreSQL source data into ClickHouse."""
-
-    # 1. Read CRM dimensions from Oracle.
+def load_daily_mart() -> None:
+    """Rebuild the daily reporting mart directly from the source databases."""
     oracle_hook = OracleHook(oracle_conn_id="source_oracle")
     with oracle_hook.get_conn() as oracle_conn:
         with oracle_conn.cursor() as cur:
@@ -58,182 +57,124 @@ def load_dimensions_and_facts() -> None:
             """)
             prostheses = cur.fetchall()
 
-    patient_ids = {row[0] for row in patients}
-    patient_id_to_identity_id = {row[0]: row[1] for row in patients}
-    prosthesis_to_patient = {row[0]: row[1] for row in prostheses}
-
-    for prosthesis_id, patient_id, _model, _serial in prostheses:
-        if patient_id not in patient_ids:
+    patient_details = {
+        patient_id: (identity_id, first_name, last_name)
+        for patient_id, identity_id, first_name, last_name in patients
+    }
+    prosthesis_details = {}
+    for prosthesis_id, patient_id, model, serial_number in prostheses:
+        if patient_id not in patient_details:
             raise ValueError(
                 f"Prosthesis {prosthesis_id} references missing patient {patient_id}"
             )
+        prosthesis_details[prosthesis_id] = (
+            patient_id, model, serial_number
+        )
 
-    # 2. Find the current ClickHouse watermark.
+    source_hook = PostgresHook(postgres_conn_id="source_telemetry")
+    with source_hook.get_conn() as source_conn:
+        with source_conn.cursor() as cur:
+            cur.execute("""
+                SELECT measurement_id, prosthesis_id, sensor_type,
+                       measured_at, value, unit
+                FROM sensor_measurements
+                ORDER BY measurement_id
+            """)
+            measurements = cur.fetchall()
+
+    sensor_units: dict[str, str] = {}
+    aggregates = defaultdict(lambda: {
+        "count": 0,
+        "sum": 0.0,
+        "min": None,
+        "max": None,
+    })
+
+    for (measurement_id, prosthesis_id, sensor_type,
+         measured_at, value, unit) in measurements:
+        if sensor_type not in SENSOR_IDS:
+            raise ValueError(f"Unsupported sensor_type: {sensor_type}")
+        previous_unit = sensor_units.setdefault(sensor_type, unit)
+        if previous_unit != unit:
+            raise ValueError(
+                f"Inconsistent units for sensor_type={sensor_type}: "
+                f"{previous_unit!r} and {unit!r}"
+            )
+        if prosthesis_id not in prosthesis_details:
+            raise ValueError(
+                f"Measurement {measurement_id} references unknown prosthesis "
+                f"{prosthesis_id}"
+            )
+
+        patient_id, prosthesis_model, serial_number = prosthesis_details[prosthesis_id]
+        patient_identity_id, first_name, last_name = patient_details[patient_id]
+        date_id, measurement_date = _date_key(measured_at)
+        sensor_id = SENSOR_IDS[sensor_type]
+        key = (patient_id, prosthesis_id, date_id, sensor_id, unit)
+        aggregate = aggregates[key]
+        aggregate.update({
+            "patient_identity_id": patient_identity_id,
+            "first_name": first_name,
+            "last_name": last_name,
+            "prosthesis_model": prosthesis_model,
+            "serial_number": serial_number,
+            "measurement_date": measurement_date,
+            "sensor_type": sensor_type,
+            "unit": unit,
+        })
+        aggregate["count"] += 1
+        aggregate["sum"] += float(value)
+        aggregate["min"] = value if aggregate["min"] is None else min(aggregate["min"], value)
+        aggregate["max"] = value if aggregate["max"] is None else max(aggregate["max"], value)
+
+    mart_rows = []
+    for (patient_id, prosthesis_id, date_id, sensor_id, unit), aggregate in aggregates.items():
+        mart_rows.append((
+            patient_id,
+            aggregate["patient_identity_id"],
+            aggregate["first_name"],
+            aggregate["last_name"],
+            prosthesis_id,
+            aggregate["prosthesis_model"],
+            aggregate["serial_number"],
+            date_id,
+            aggregate["measurement_date"],
+            sensor_id,
+            aggregate["sensor_type"],
+            unit,
+            aggregate["count"],
+            aggregate["sum"] / aggregate["count"],
+            aggregate["min"],
+            aggregate["max"],
+        ))
+
     ch = _clickhouse_client()
     try:
-        result = ch.query(
-            "SELECT ifNull(max(measurement_id), 0) FROM olap.fact_sensor_measurements"
-        )
-        last_measurement_id = int(result.result_rows[0][0])
-
-        # 3. Extract only new telemetry rows from source PostgreSQL.
-        source_hook = PostgresHook(postgres_conn_id="source_telemetry")
-        with source_hook.get_conn() as source_conn:
-            with source_conn.cursor() as cur:
-                cur.execute("""
-                    SELECT measurement_id, prosthesis_id, sensor_type,
-                           measured_at, value, unit
-                    FROM sensor_measurements
-                    WHERE measurement_id > %s
-                    ORDER BY measurement_id
-                """, (last_measurement_id,))
-                measurements = cur.fetchall()
-
-        # 4. Validate sensor types and units in this incremental batch.
-        sensor_units: dict[str, str] = {}
-        for (_measurement_id, _prosthesis_id, sensor_type,
-             _measured_at, _value, unit) in measurements:
-            if sensor_type not in SENSOR_IDS:
-                raise ValueError(f"Unsupported sensor_type: {sensor_type}")
-            previous_unit = sensor_units.setdefault(sensor_type, unit)
-            if previous_unit != unit:
-                raise ValueError(
-                    f"Inconsistent units for sensor_type={sensor_type}: "
-                    f"{previous_unit!r} and {unit!r}"
-                )
-
-        sensor_rows = [
-            (SENSOR_IDS[sensor_type], sensor_type, unit)
-            for sensor_type, unit in sorted(sensor_units.items())
-        ]
-
-        date_rows: dict[int, tuple[int, date]] = {}
-        fact_rows = []
-        for (measurement_id, prosthesis_id, sensor_type,
-             measured_at, value, _unit) in measurements:
-            if prosthesis_id not in prosthesis_to_patient:
-                raise ValueError(
-                    f"Measurement {measurement_id} references unknown prosthesis {prosthesis_id}"
-                )
-            if sensor_type not in SENSOR_IDS:
-                raise ValueError(f"Unsupported sensor_type: {sensor_type}")
-
-            date_id, date_value = _date_key(measured_at)
-            date_rows[date_id] = (date_id, date_value)
-            patient_id = prosthesis_to_patient[prosthesis_id]
-            fact_rows.append((
-                measurement_id,
-                patient_id,
-                patient_id_to_identity_id[patient_id],
-                prosthesis_id,
-                SENSOR_IDS[sensor_type],
-                date_id,
-                measured_at,
-                float(value),
-            ))
-
-        # 5. ClickHouse has no OLTP transactions or enforced foreign keys.
-        # Dimensions are versioned; facts are append-only; the mart is rebuilt.
-        if patients:
+        ch.command("TRUNCATE TABLE olap.mart_patient_telemetry_daily")
+        if mart_rows:
             ch.insert(
-                "olap.dim_patient",
-                [tuple(row) for row in patients],
-                column_names=["patient_id", "patient_identity_id", "first_name", "last_name"],
-            )
-
-        if prostheses:
-            ch.insert(
-                "olap.dim_prosthesis",
-                [(prosthesis_id, model, serial_number)
-                 for prosthesis_id, _patient_id, model, serial_number in prostheses],
-                column_names=["prosthesis_id", "model", "serial_number"],
-            )
-
-        if sensor_rows:
-            ch.insert(
-                "olap.dim_sensor", sensor_rows,
-                column_names=["sensor_id", "sensor_type", "unit"],
-            )
-
-        if date_rows:
-            ch.insert(
-                "olap.dim_date",
-                [(date_id, day, day.day, day.month, day.year)
-                 for date_id, day in date_rows.values()],
-                column_names=["date_id", "date_value", "day_of_month", "month_number", "year_number"],
-            )
-
-        if fact_rows:
-            ch.insert(
-                "olap.fact_sensor_measurements",
-                fact_rows,
+                "olap.mart_patient_telemetry_daily",
+                mart_rows,
                 column_names=[
-                    "measurement_id", "patient_id", "patient_identity_id",
-                    "prosthesis_id", "sensor_id", "date_id", "measured_at", "value",
+                    "patient_id", "patient_identity_id", "first_name", "last_name",
+                    "prosthesis_id", "prosthesis_model", "serial_number",
+                    "date_id", "measurement_date", "sensor_id", "sensor_type", "unit",
+                    "measurement_count", "avg_value", "min_value", "max_value",
                 ],
             )
-
-        # Rebuild the small reporting mart from the full fact table.
-        ch.command("TRUNCATE TABLE olap.mart_patient_telemetry_daily")
-        ch.command("""
-            INSERT INTO olap.mart_patient_telemetry_daily
-            (
-                patient_id, patient_identity_id, first_name, last_name,
-                prosthesis_id, prosthesis_model, serial_number,
-                date_id, measurement_date, sensor_id, sensor_type, unit,
-                measurement_count, avg_value, min_value, max_value
-            )
-            SELECT
-                p.patient_id,
-                p.patient_identity_id,
-                p.first_name,
-                p.last_name,
-                pr.prosthesis_id,
-                pr.model,
-                pr.serial_number,
-                d.date_id,
-                d.date_value,
-                s.sensor_id,
-                s.sensor_type,
-                s.unit,
-                count(),
-                avg(f.value),
-                min(f.value),
-                max(f.value)
-            FROM olap.fact_sensor_measurements AS f
-                INNER JOIN olap.dim_patient AS p FINAL
-            ON p.patient_id = f.patient_id
-                INNER JOIN olap.dim_prosthesis AS pr FINAL
-            ON pr.prosthesis_id = f.prosthesis_id
-                INNER JOIN olap.dim_date AS d FINAL
-            ON d.date_id = f.date_id
-                INNER JOIN olap.dim_sensor AS s FINAL
-            ON s.sensor_id = f.sensor_id
-            GROUP BY
-                p.patient_id, p.patient_identity_id, p.first_name, p.last_name,
-                pr.prosthesis_id, pr.model, pr.serial_number,
-                d.date_id, d.date_value,
-                s.sensor_id, s.sensor_type, s.unit
-        """)
-        mart_rows = int(ch.query(
-            "SELECT count() FROM olap.mart_patient_telemetry_daily"
-        ).result_rows[0][0])
-
-        logging.info(
-            "ClickHouse OLAP load completed: patients=%d prostheses=%d "
-            "new_measurements=%d mart_rows=%d",
-            len(patients), len(prostheses), len(fact_rows), mart_rows,
-        )
     finally:
         ch.close()
+
+    logging.info(
+        "ClickHouse daily mart rebuilt: patients=%d prostheses=%d "
+        "source_measurements=%d mart_rows=%d",
+        len(patients), len(prostheses), len(measurements), len(mart_rows),
+    )
 
 
 with DAG(
     dag_id=DAG_ID,
-    description=(
-        "Load CRM dimensions and sensor telemetry into ClickHouse OLAP, "
-        "then refresh the patient daily telemetry reporting mart"
-    ),
+    description="Rebuild the daily telemetry reporting mart from source databases",
     start_date=pendulum.datetime(2026, 1, 1, tz="UTC"),
     schedule="@daily",
     catchup=False,
@@ -245,7 +186,7 @@ with DAG(
     },
     tags=["prosthesis", "etl", "clickhouse", "reporting-mart"],
 ) as dag:
-    load_olap = PythonOperator(
-        task_id="load_dimensions_and_facts",
-        python_callable=load_dimensions_and_facts,
+    load_mart = PythonOperator(
+        task_id="load_daily_mart",
+        python_callable=load_daily_mart,
     )

@@ -35,7 +35,7 @@ realm-export.json - комбинация экспортированных и у�
 - `bionicpro-reports` validates and rotates the session through the private auth endpoint, checks the Keycloak access token and `prosthetic_user` role, and queries ClickHouse.
 - Generated CSV files are stored in the private MinIO/S3 bucket. `reports-cdn` is an Nginx reverse proxy with disk caching and signed-URL validation.
 - Airflow remains the existing batch ETL path: it reads CRM data from Oracle XE and sensor telemetry from PostgreSQL, then populates the batch ClickHouse mart.
-- The CDC path is additional, not a replacement: Debezium captures Oracle CRM and PostgreSQL telemetry changes, Kafka transports the events, ClickHouse KafkaEngine consumes them, and a refreshable MaterializedView builds the realtime reporting mart.
+- The CDC path is additional, not a replacement: Debezium captures Oracle CRM and PostgreSQL telemetry changes, Kafka transports the events, ClickHouse stores the latest source state, and a refreshable materialized view builds the realtime reporting mart.
 
 The CDC setup and the one-time preparation steps for existing database volumes are documented in [CDC.md](CDC.md).
 
@@ -64,7 +64,7 @@ docker compose up --build
 
 ## OLAP storage (ClickHouse)
 
-The OLAP database is ClickHouse (`olap-clickhouse`), not PostgreSQL. The Airflow DAG writes the star-schema dimensions, append-only telemetry facts, and the denormalized `olap.mart_patient_telemetry_daily` reporting table to ClickHouse.
+The OLAP database is ClickHouse (`olap-clickhouse`), not PostgreSQL. Airflow reads CRM and telemetry directly from Oracle and PostgreSQL, aggregates the data in memory, and writes only `olap.mart_patient_telemetry_daily` to ClickHouse.
 
 - HTTP interface from the host: `http://localhost:8123`
 - Native protocol from the host: `localhost:9000`
@@ -72,9 +72,9 @@ The OLAP database is ClickHouse (`olap-clickhouse`), not PostgreSQL. The Airflow
 - User/password for this local development compose: `olap` / `olap_dev`
 - Inside Docker, use host `olap-clickhouse` and HTTP port `8123`.
 
-The ClickHouse data is persisted in the `clickhouse_data` Docker volume. The base schema is initialized from `clickhouse/init.sql`; the CDC tables and views are initialized from `clickhouse/cdc.sql` on the first initialization of an empty data volume. The previous PostgreSQL `olap_data` volume is not migrated automatically; it is left untouched. The existing Airflow DAG continues to repopulate the batch mart from Oracle and telemetry PostgreSQL. The Airflow image installs `clickhouse-connect` and connects using `CLICKHOUSE_*` environment variables.
+The ClickHouse data is persisted in the `clickhouse_data` Docker volume. The daily mart schema is initialized from `clickhouse/init.sql`; the CDC schema is initialized from `clickhouse/cdc.sql` on the first initialization of an empty data volume. The previous PostgreSQL `olap_data` volume is not migrated automatically; it is left untouched. Airflow rebuilds the daily mart directly from Oracle and telemetry PostgreSQL on each scheduled run. CDC state tables hold source changes, and the refreshable materialized view `olap.mart_patient_telemetry_realtime` joins and aggregates them. The Airflow image installs `clickhouse-connect` and connects using `CLICKHOUSE_*` environment variables.
 
-ClickHouse does not provide PostgreSQL-style foreign keys, unique constraints, or multi-table transactions. The fact table is append-only and uses `measurement_id` as the incremental watermark; dimensions use `ReplacingMergeTree`; the daily reporting mart is rebuilt by the DAG. `bionicpro-reports` reads the batch mart by default and switches to `olap.mart_patient_telemetry_realtime` when `realtime=1` is supplied.
+`bionicpro-reports` reads the batch mart by default and switches to `olap.mart_patient_telemetry_realtime` when `realtime=1` is supplied.
 
 ## bionicpro-reports integration contract
 

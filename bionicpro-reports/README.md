@@ -4,7 +4,7 @@ Go/Gin API for daily patient telemetry reports. CSV files are stored in a privat
 
 ## Request flow
 
-1. `GET /report?date=YYYY-MM-DD` validates and rotates the `session_id` through `bionicpro-auth`. Add `&realtime=1` to query the CDC refreshable MaterializedView instead of the batch mart.
+1. `GET /report?date=YYYY-MM-DD` validates and rotates the `session_id` through `bionicpro-auth`. Add `&realtime=1` to query the CDC-backed refreshable realtime mart instead of the batch mart.
 2. The API verifies the Keycloak access token signature, issuer, expiry, optional audience and the `prosthetic_user` role.
 3. The authenticated username from the trusted auth response is used to query `patient_identity_id` in ClickHouse. The client cannot provide a patient identity or object key.
 4. The API reads the S3 manifest for this patient and date. If it is younger than `REPORT_CACHE_TTL` and the referenced CSV object exists, the existing report is reused.
@@ -92,7 +92,7 @@ docker compose logs -f bionicpro-reports reports-cdn minio
 - `GET /health` — liveness check.
 - `GET /report/days` — authenticated list of dates from the batch mart; `?realtime=1` reads dates from the CDC mart.
 - `GET /report?date=YYYY-MM-DD` — authenticated JSON response with a signed CDN URL from the batch mart; generates the report if the S3 manifest is missing or expired.
-- `GET /report?date=YYYY-MM-DD&realtime=1` — same response contract, but reads `olap.mart_patient_telemetry_realtime`.
+- `GET /report?date=YYYY-MM-DD&realtime=1` — same response contract, reading `olap.mart_patient_telemetry_realtime`.
 - `GET /reports/{object-key}?expires=...&signature=...` — S3-backed origin endpoint. Intended to be accessed through Nginx; signature is also validated by the handler itself.
 - `GET /internal/cdn-auth` — Nginx `auth_request` endpoint; validates a signed URL. It should not be exposed publicly by a separate ingress.
 
