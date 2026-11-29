@@ -111,16 +111,21 @@ const (
 	authBrowserCookie      = "oauth_browser"
 	sessionCookie          = "session_id"
 
-	oidcIssuer           = "http://192.168.56.106:8080/realms/reports-realm"
+	oidcIssuer           = "http://127.0.0.1:8080/realms/reports-realm"
 	oidcAuthorizationURL = oidcIssuer + "/protocol/openid-connect/auth"
-	oidcTokenURL         = oidcIssuer + "/protocol/openid-connect/token"
-	oidcJWKSURL          = oidcIssuer + "/protocol/openid-connect/certs"
-	brokerYandexTokenURL = oidcIssuer + "/broker/yandex/token"
+	brokerYandexTokenURL = oidcInternalIssuer + "/broker/yandex/token"
 	yandexInfoURL        = "https://login.yandex.ru/info?format=json"
 	oidcClientID         = "bionicpro-auth"
-	oidcRedirectURI      = "http://192.168.56.106:8081/auth/callback"
-	frontendRedirectURI  = "http://192.168.56.106:3000/"
-	frontendOrigin       = "http://192.168.56.106:3000"
+	oidcRedirectURI      = "http://127.0.0.1:8081/auth/callback"
+	frontendRedirectURI  = "http://127.0.0.1:3000/"
+	frontendOrigin       = "http://127.0.0.1:3000"
+)
+
+const oidcInternalIssuer = "http://keycloak:8080/realms/reports-realm"
+
+var (
+	oidcTokenURL = oidcInternalIssuer + "/protocol/openid-connect/token"
+	oidcJWKSURL  = oidcInternalIssuer + "/protocol/openid-connect/certs"
 )
 
 var (
@@ -323,7 +328,6 @@ func handleAuthCallback(c *gin.Context) {
 		c.AbortWithStatus(http.StatusBadGateway)
 		return
 	}
-	log.Printf("Access token: %s", tokens.AccessToken)
 	claims, err := validateIDToken(tokens.IDToken, request.Nonce)
 	if err != nil {
 		log.Printf("OIDC ID token validation failed: %v", err)
@@ -519,6 +523,9 @@ func retrieveYandexAccessToken(ctx context.Context, keycloakAccessToken string) 
 	if err != nil {
 		return "", err
 	}
+	// Connect over Docker DNS while preserving the public issuer host used in
+	// the access token, so Keycloak validates the token against the right URL.
+	req.Host = "127.0.0.1:8080"
 	req.Header.Set("Authorization", "Bearer "+keycloakAccessToken)
 	req.Header.Set("Accept", "application/json")
 
@@ -1038,4 +1045,3 @@ func generateRandomToken(byteLength int) (string, error) {
 	}
 	return base64.RawURLEncoding.EncodeToString(value), nil
 }
-

@@ -300,6 +300,7 @@ services:
       - "8082:8082"
     environment:
       PORT: "8082"
+      OIDC_INTERNAL_ISSUER: http://keycloak:8080/realms/reports-realm
     depends_on:
       minio:
         condition: service_started

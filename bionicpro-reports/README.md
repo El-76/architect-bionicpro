@@ -17,7 +17,7 @@ Example response:
 ```json
 {
   "date": "2026-11-25",
-  "url": "http://192.168.56.106:8083/reports/...?...",
+  "url": "http://127.0.0.1:8083/reports/...?...",
   "format": "csv",
   "cached": true,
   "generated_at": "2026-11-25T19:00:00Z"
@@ -62,7 +62,7 @@ The Compose deployment uses `bionicpro-reports/.env`.
 | `S3_ACCESS_KEY` | `minio_user` | MinIO/Ceph access key |
 | `S3_SECRET_KEY` | — | MinIO/Ceph secret key |
 | `S3_BUCKET` | `reports` | Private bucket; created by the API if missing |
-| `CDN_BASE_URL` | `http://192.168.56.106:8083` | URL reachable by the browser, not a Docker-only hostname |
+| `CDN_BASE_URL` | `http://127.0.0.1:8083` | URL reachable by the browser, not a Docker-only hostname |
 | `CDN_SIGNING_SECRET` | — | HMAC key for signed CDN URLs; at least 32 bytes |
 | `CDN_URL_TTL` | `24h` | Signed link lifetime |
 | `REPORT_CACHE_TTL` | `24h` | How long the batch S3 manifest is considered fresh |
@@ -76,8 +76,8 @@ The project Compose file starts MinIO and the `reports-cdn` Nginx service togeth
 
 - MinIO is available inside the Compose network at `http://minio:9000`.
 - MinIO's host API port is `9002` because ClickHouse already publishes host port `9000`.
-- MinIO console is available at `http://localhost:9001`.
-- CDN is available at `http://192.168.56.106:8083` (change `CDN_BASE_URL` to the address your browser uses).
+- MinIO console is available at `http://127.0.0.1:9001`.
+- CDN is available at `http://127.0.0.1:8083` (change `CDN_BASE_URL` to the address your browser uses).
 - The API creates the `reports` bucket on startup, retrying while MinIO starts.
 
 Start the stack from the repository root:

@@ -666,8 +666,7 @@
       "clientAuthenticatorType": "client-secret",
       "secret": "K8vQ2mNpR7xL4aWcY9fH3jDsT6uB5zXe",
       "redirectUris": [
-        "http://localhost:8081/auth/callback",
-        "http://192.168.56.106:8081/auth/callback"
+        "http://127.0.0.1:8081/auth/callback"
       ],
       "webOrigins": [],
       "notBefore": 0,
@@ -1648,13 +1647,13 @@
       "hideOnLogin": false,
       "config": {
         "acceptsPromptNoneForwardFromClient": "false",
-        "clientId": "2fc66db9b68f498a819f8d184b65de8b",
+        "clientId": "8a8ab19b90f7456ab5b992a30add919e",
         "disableUserInfo": "false",
         "showInAccountConsole": "ALWAYS",
         "filteredByClaim": "false",
         "syncMode": "IMPORT",
         "forceConfirm": "false",
-        "clientSecret": "82f12854e59f4565bfc029f4fd1c6832",
+        "clientSecret": "05851e00eb224436a957c4277be59f33",
         "caseSensitiveOriginalUsername": "false"
       },
       "types": []

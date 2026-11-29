@@ -38,8 +38,8 @@ docker compose up --build
 
 The OLAP database is ClickHouse (`olap-clickhouse`), not PostgreSQL. The Airflow DAG writes the star-schema dimensions, append-only telemetry facts, and the denormalized `olap.mart_patient_telemetry_daily` reporting table to ClickHouse.
 
-- HTTP interface from the host: `http://localhost:8123`
-- Native protocol from the host: `localhost:9000`
+- HTTP interface from the host: `http://127.0.0.1:8123`
+- Native protocol from the host: `127.0.0.1:9000`
 - Database: `olap`
 - User/password for this local development compose: `olap` / `olap_dev`
 - Inside Docker, use host `olap-clickhouse` and HTTP port `8123`.
@@ -87,7 +87,7 @@ Content-Type: application/json
 
 The internal endpoint is protected by `X-Internal-Auth` and must only be reachable by trusted backend services. In a deployment with a Docker network, use the service DNS name `bionicpro-auth:8081` and keep the port off the public network if possible. The current compose file publishes port 8081 for the local frontend login flow.
 
-Because frontend and bionicpro-reports use different ports on the same host, the browser sends the host-scoped cookie to both when `credentials: 'include'` is used. `bionicpro-reports` must enable credentialed CORS for exactly `http://192.168.56.106:3000` (not `*`) and expose `Content-Disposition` if the frontend reads it.
+Because frontend and bionicpro-reports use different ports on the same host, the browser sends the host-scoped cookie to both when `credentials: 'include'` is used. `bionicpro-reports` must enable credentialed CORS for exactly `http://127.0.0.1:3000` (not `*`) and expose `Content-Disposition` if the frontend reads it.
 
 ## Session and token behavior
 
@@ -123,7 +123,7 @@ echo -n "eyJhbGciOiJSUzI1NiIsInR5cCIgOiAiSldUIiwia2lkIiA6ICJnVTU1NHFnX0JkaEpyMDN
   "iat": 1795034691,
   "auth_time": 1795034691,
   "jti": "5cb8e6a7-0936-4c40-9ab3-5fa51d743dd5",
-  "iss": "http://192.168.56.106:8080/realms/reports-realm",
+  "iss": "http://127.0.0.1:8080/realms/reports-realm",
   "aud": "account",
   "sub": "a925e781-3fbe-471e-b0fd-469b74ff30ab",
   "typ": "Bearer",
@@ -181,7 +181,7 @@ Yandex
   Store tokens => On
 
 
-http://192.168.56.106:8080/realms/reports-realm/broker/yandex/endpoint
+http://127.0.0.1:8080/realms/reports-realm/broker/yandex/endpoint
 
 
 Настройка для bionicpro-auth
@@ -283,7 +283,7 @@ data_db=# select * from sensor_measurements;
 
 
 maaaah@debian:~/architect-bionicpro$ docker exec -it crm-oracle /bin/bash
-bash-4.4$ sqlplus CRM/crm@//localhost:1521/XEPDB1
+bash-4.4$ sqlplus CRM/crm@//127.0.0.1:1521/XEPDB1
 
 SQL*Plus: Release 21.0.0.0.0 - Production on Sun Nov 22 10:50:03 2026
 Version 21.3.0.0.0
@@ -333,7 +333,7 @@ dpkg -i acli_20260919152459.0.0_amd64.deb
 acli --version
 
 
-acli alias set local http://localhost:9002 minio_user minio_password
+acli alias set local http://127.0.0.1:9002 minio_user minio_password
 
 acli ls --recursive local/reports/
 

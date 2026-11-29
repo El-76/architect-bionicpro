@@ -31,7 +31,7 @@ import (
 )
 
 const sessionCookieName = "session_id"
-const frontendOrigin = "http://192.168.56.106:3000"
+const frontendOrigin = "http://127.0.0.1:3000"
 
 var httpClient = &http.Client{Timeout: 15 * time.Second}
 
@@ -41,6 +41,7 @@ type Config struct {
 	AuthURL                string
 	InternalSecret         string
 	OIDCIssuer             string
+	OIDCInternalIssuer     string
 	OIDCAudience           string
 	S3Endpoint             string
 	S3Region               string
@@ -133,14 +134,15 @@ func main() {
 		DatabaseURL:            strings.TrimSpace(os.Getenv("OLAP_CLICKHOUSE_URL")),
 		AuthURL:                strings.TrimRight(env("AUTH_INTERNAL_URL", "http://bionicpro-auth:8081"), "/"),
 		InternalSecret:         os.Getenv("AUTH_INTERNAL_SECRET"),
-		OIDCIssuer:             strings.TrimRight(env("OIDC_ISSUER", "http://192.168.56.106:8080/realms/reports-realm"), "/"),
+		OIDCIssuer:             strings.TrimRight(env("OIDC_ISSUER", "http://127.0.0.1:8080/realms/reports-realm"), "/"),
+		OIDCInternalIssuer:     strings.TrimRight(env("OIDC_INTERNAL_ISSUER", "http://keycloak:8080/realms/reports-realm"), "/"),
 		OIDCAudience:           strings.TrimSpace(os.Getenv("OIDC_AUDIENCE")),
 		S3Endpoint:             env("S3_ENDPOINT", "http://minio:9000"),
 		S3Region:               env("S3_REGION", "us-east-1"),
 		S3AccessKey:            env("S3_ACCESS_KEY", "minio_user"),
 		S3SecretKey:            os.Getenv("S3_SECRET_KEY"),
 		S3Bucket:               env("S3_BUCKET", "reports"),
-		CDNBaseURL:             strings.TrimRight(env("CDN_BASE_URL", "http://localhost:8083"), "/"),
+		CDNBaseURL:             strings.TrimRight(env("CDN_BASE_URL", "http://127.0.0.1:8083"), "/"),
 		CDNSigningSecret:       os.Getenv("CDN_SIGNING_SECRET"),
 		CDNURLTTL:              durationEnv("CDN_URL_TTL", 24*time.Hour),
 		ReportCacheTTL:         durationEnv("REPORT_CACHE_TTL", 24*time.Hour),
@@ -552,7 +554,7 @@ func validateAccessToken(ctx context.Context, cfg Config, raw string) (jwtClaims
 	if err := json.Unmarshal(hb, &h); err != nil || h.Alg != "RS256" || h.Kid == "" {
 		return jwtClaims{}, errors.New("unsupported JWT header")
 	}
-	key, err := fetchSigningKey(ctx, cfg.OIDCIssuer+"/protocol/openid-connect/certs", h.Kid)
+	key, err := fetchSigningKey(ctx, cfg.OIDCInternalIssuer+"/protocol/openid-connect/certs", h.Kid)
 	if err != nil {
 		return jwtClaims{}, err
 	}

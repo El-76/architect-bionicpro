@@ -243,8 +243,7 @@
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": false,
       "redirectUris": [
-        "http://localhost:8081/auth/callback",
-        "http://192.168.56.106:8081/auth/callback"
+        "http://127.0.0.1:8081/auth/callback"
       ],
       "webOrigins": [],
       "attributes": {
