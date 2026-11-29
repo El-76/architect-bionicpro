@@ -428,6 +428,9 @@ func requestTokenEndpoint(ctx context.Context, form url.Values) (tokenResponse, 
 	if err != nil {
 		return tokenResponse{}, err
 	}
+	// Reach Keycloak through Docker DNS, but preserve the public issuer host
+	// embedded in the authorization and refresh tokens.
+	req.Host = "127.0.0.1:8080"
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := httpClient.Do(req)
 	if err != nil {
