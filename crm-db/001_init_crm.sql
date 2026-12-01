@@ -30,9 +30,9 @@ CREATE TABLE prostheses (
 -- The five requested application users are represented directly as patient records.
 INSERT INTO patients (patient_identity_id, first_name, last_name) VALUES ('john.doe', 'John', 'Doe');
 INSERT INTO patients (patient_identity_id, first_name, last_name) VALUES ('alex.johnson', 'Alex', 'Johnson');
-INSERT INTO patients (patient_identity_id, first_name, last_name) VALUES ('user1', 'Prothetic', 'One');
-INSERT INTO patients (patient_identity_id, first_name, last_name) VALUES ('user2', 'Prothetic', 'Two');
-INSERT INTO patients (patient_identity_id, first_name, last_name) VALUES ('user3', 'Prothetic', 'Three');
+INSERT INTO patients (patient_identity_id, first_name, last_name) VALUES ('prothetic1', 'Prothetic', 'One');
+INSERT INTO patients (patient_identity_id, first_name, last_name) VALUES ('prothetic2', 'Prothetic', 'Two');
+INSERT INTO patients (patient_identity_id, first_name, last_name) VALUES ('prothetic3', 'Prothetic', 'Three');
 
 -- One demo prosthesis per patient. On a fresh initialization these patient IDs are 1..5.
 INSERT INTO prostheses (patient_id, model, serial_number, installed_at, status)

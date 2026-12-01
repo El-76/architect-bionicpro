@@ -705,6 +705,20 @@
             "jsonType.label": "String",
             "access.tokenResponse.claim": "false"
           }
+        },
+        {
+          "id": "8d54cb22-63cb-4eb6-a409-9b3b577a40f8",
+          "name": "reports-api audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "reports-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "lightweight.claim": "false",
+            "introspection.token.claim": "true"
+          }
         }
       ],
       "defaultClientScopes": [

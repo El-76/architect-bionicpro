@@ -63,7 +63,7 @@ MinIO и CDC на схеме нет, тк это не было условием 
 Пароль пользователя admin можно взять из логов:
 
 ```
-docker logs airflow-standalone | fgrep 'Login with username'
+docker logs airflow-standalone 2>/dev/null | fgrep 'Login with username'
 ```
 
 Отчёт может получить только пользователь с ролью ```prothetic_user``` (тут опечатка, но я не стал её исправлять).
