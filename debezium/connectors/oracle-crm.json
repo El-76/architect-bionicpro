@@ -1,0 +1,23 @@
+{
+  "connector.class": "io.debezium.connector.oracle.OracleConnector",
+  "tasks.max": "1",
+  "topic.prefix": "crm",
+  "database.user": "C##DBZUSER",
+  "database.password": "Dbz_2026_password!",
+  "database.dbname": "XE",
+  "database.pdb.name": "XEPDB1",
+  "database.connection.adapter": "logminer",
+  "schema.include.list": "CRM",
+  "table.include.list": "CRM.PATIENTS,CRM.PROSTHESES,CRM.DEBEZIUM_HEARTBEAT",
+  "snapshot.mode": "initial",
+  "schema.history.internal.kafka.bootstrap.servers": "kafka:9092",
+  "schema.history.internal.kafka.topic": "schema-changes.crm",
+  "heartbeat.interval.ms": "30000",
+  "heartbeat.action.query": "UPDATE CRM.DEBEZIUM_HEARTBEAT SET UPDATED_AT = SYSTIMESTAMP WHERE ID = 1",
+  "tombstones.on.delete": "false",
+  "decimal.handling.mode": "double",
+  "include.schema.changes": "false",
+  "errors.max.retries": "-1",
+  "log.mining.strategy": "hybrid",
+  "database.url": "jdbc:oracle:thin:@//crm-oracle:1521/XE"
+}
